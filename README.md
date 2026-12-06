@@ -76,6 +76,47 @@ notebooks run on Databricks; the job code does not change.
   ADF only starts Gold on Silver success, so bad data never reaches the
   reporting layer.
 
+## Rebuilds and backfills
+
+Silver and Gold are purely derived — Silver reads only Bronze, Gold
+reads only Silver — so a bad run is fixed by re-running the downstream
+job, not by re-ingesting anything:
+
+```bash
+# Silver logic changed, or a bad Silver run slipped through:
+python src/silver_transform.py --bronze data/bronze --silver data/silver
+python src/gold_aggregate.py   --silver data/silver --gold data/gold
+```
+
+Every write in this demo is `mode("overwrite")`, so re-running a job
+replaces its layer in full and is safe to repeat — the second run
+produces the same tables as the first. That is what makes a rebuild a
+plain re-run rather than a cleanup exercise.
+
+Before rebuilding, Delta history lets you inspect what the bad run
+actually wrote, so you can confirm the diagnosis instead of guessing:
+
+```python
+spark.read.format("delta").option("versionAsOf", 0).load("data/silver/orders").show()
+DeltaTable.forPath(spark, "data/silver/orders").history().select(
+    "version", "operation", "operationMetrics.numOutputRows").show()
+```
+
+Two production caveats, both worth knowing before the demo pattern
+is copied into a real pipeline:
+
+- **Bronze is the rebuild source, so protect it.** Here Bronze is
+  re-ingested from `data/raw` on every run, but in production Bronze
+  is append-only and the raw extracts may be gone — a corrupt Bronze
+  then has no rebuild path. Keep the raw extracts (or the Bronze
+  table's own Delta history) retained long enough to cover a rebuild
+  window.
+- **Overwrite does not scale to incremental loads.** Once Silver/Gold
+  move to the `MERGE` + watermark pattern described above, a rebuild
+  is no longer "just re-run": the merge only picks up rows newer than
+  the watermark, so a full rebuild needs the watermark reset (or the
+  target truncated) and a replay of the whole Bronze history.
+
 ## Layout
 
 ```
