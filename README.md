@@ -117,6 +117,46 @@ is copied into a real pipeline:
   the watermark, so a full rebuild needs the watermark reset (or the
   target truncated) and a replay of the whole Bronze history.
 
+## Schema evolution: a new source column fails the ingest, loudly
+
+`src/bronze_ingest.py` reads each CSV with `inferSchema` and writes
+with `mode("overwrite")` — and deliberately sets neither
+`overwriteSchema` nor `mergeSchema`. That combination means Delta's
+schema enforcement is on, and a schema change in the source breaks
+the Bronze ingest instead of being silently absorbed:
+
+- The source adds a column (say `discount_code` on `orders.csv`):
+  `inferSchema` picks it up, the write's schema no longer matches the
+  Bronze table, and Delta rejects the write with a schema-mismatch
+  error. The job fails, the alert fires, and no rows are written.
+- The source drops a column, or a column's type changes (`int` to
+  `string`): same failure, same reason — the write schema must match
+  the table schema exactly.
+
+Failing loudly is the right default for Bronze. Bronze's contract is
+source fidelity: if a new column were silently dropped, the data
+would be lost with no record it ever arrived; if it were silently
+accepted, Silver's fixed schema and the Gold aggregates would be
+reading a table whose shape changed under them. A failed ingest is
+visible and recoverable; a silently reshaped table is neither.
+
+When a schema change is real and wanted, it is an explicit decision,
+not an accident of the next run:
+
+```python
+# New column is a genuine source change — evolve the table on purpose:
+(df.write.format("delta").mode("overwrite")
+   .option("overwriteSchema", "true")   # replace the table schema
+   .save(target_path))
+```
+
+or, for append-mode Bronze, `.option("mergeSchema", "true")` to add
+the column while keeping existing data. Either way, Silver's schema
+and the quality gates in `src/data_quality.py` must then be reviewed
+too — a new column in Bronze that Silver ignores is fine, but a
+renamed or retyped key column breaks the dedupe and the gates, and
+that break should be found in a review, not in a production run.
+
 ## Layout
 
 ```
