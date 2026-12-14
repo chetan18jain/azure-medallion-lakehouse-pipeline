@@ -24,7 +24,10 @@ raw CSV extracts                ADLS Gen2 (prod) / local folders (demo)
   if the source sent it, Bronze keeps it, so any later layer can be
   rebuilt from Bronze alone.
 - **Silver** (`src/silver_transform.py`) — the only place business
-  cleansing rules live: de-duplication on natural keys, type enforcement,
+  cleansing rules live: de-duplication on natural keys (keeping the
+  most recently ingested row per key — `dropDuplicates` alone keeps
+  an arbitrary row, so a re-sent correction could lose to the stale
+  original), type enforcement,
   trimming, status validation. Quality expectations from
   `src/data_quality.py` (minimum rows, no null keys, no duplicate keys,
   allowed status values) run before anything is written and fail the job

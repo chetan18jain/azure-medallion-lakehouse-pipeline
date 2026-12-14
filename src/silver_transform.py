@@ -5,6 +5,7 @@ drop exact duplicates, keep only valid order statuses, and join
 orders to their customer/product reference data.
 """
 import argparse, sys, os
+from pyspark.sql import Window
 from pyspark.sql import functions as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bronze_ingest import get_spark
@@ -12,22 +13,43 @@ from data_quality import assert_all, run_checks
 
 VALID_STATUSES = ["COMPLETED", "CANCELLED", "REFUNDED"]
 
+def dedupe_latest(df, key: str):
+    """Keep the most recently ingested row per natural key.
+
+    dropDuplicates([key]) keeps an *arbitrary* row per key, so a
+    re-sent correction (same order_id, fixed amount) could lose to
+    the stale original depending on partitioning. Bronze stamps
+    every row with ingested_at, so rank by it and keep rank 1:
+    the newest version wins deterministically. Rows from a Bronze
+    table without ingested_at fall back to plain dropDuplicates.
+    """
+    if "ingested_at" not in df.columns:
+        return df.dropDuplicates([key])
+    window = Window.partitionBy(key).orderBy(
+        F.col("ingested_at").desc_nulls_last())
+    return (df.withColumn("__rn", F.row_number().over(window))
+            .filter(F.col("__rn") == 1)
+            .drop("__rn"))
+
 def clean_orders(spark, bronze: str):
-    return (spark.read.format("delta").load(f"{bronze}/orders")
-            .dropDuplicates(["order_id"])
+    return (dedupe_latest(
+                spark.read.format("delta").load(f"{bronze}/orders"),
+                "order_id")
             .withColumn("event_date", F.to_date("event_date"))
             .withColumn("amount", F.col("amount").cast("decimal(12,2)"))
             .filter(F.col("quantity") > 0))
 
 def clean_customers(spark, bronze: str):
-    return (spark.read.format("delta").load(f"{bronze}/customers")
-            .dropDuplicates(["customer_id"])
+    return (dedupe_latest(
+                spark.read.format("delta").load(f"{bronze}/customers"),
+                "customer_id")
             .withColumn("customer_name", F.trim("customer_name"))
             .withColumn("city", F.initcap(F.trim("city"))))
 
 def clean_products(spark, bronze: str):
-    return (spark.read.format("delta").load(f"{bronze}/products")
-            .dropDuplicates(["product_id"])
+    return (dedupe_latest(
+                spark.read.format("delta").load(f"{bronze}/products"),
+                "product_id")
             .withColumn("list_price", F.col("list_price").cast("decimal(12,2)")))
 
 def main():
