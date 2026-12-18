@@ -41,8 +41,29 @@ def check_no_duplicates(df: DataFrame, keys: list) -> dict:
     return {"check": "no_duplicates", "passed": total == distinct,
             "detail": f"rows={total}, distinct keys={distinct}"}
 
+def _is_unexpected(column: str, allowed: list):
+    """Expression that is true for values outside ``allowed``.
+
+    NULL must count as unexpected (unless None is itself in
+    ``allowed``): SQL three-valued logic makes
+    ``NOT (NULL IN ('COMPLETED', ...))`` evaluate to NULL, not true,
+    so a plain negated ``isin`` silently lets NULLs through — a NULL
+    order status passed the Silver gate and then vanished from Gold,
+    which filters ``status = 'COMPLETED'``. ``filter``/``when`` only
+    keep rows where the predicate is true, so the NULL case has to be
+    spelled out with ``isNull()``.
+    """
+    col = F.col(column)
+    non_null_allowed = [a for a in allowed if a is not None]
+    if None in allowed:
+        # NULL is an allowed value; only non-NULL outsiders fail.
+        if not non_null_allowed:
+            return col.isNotNull()
+        return col.isNotNull() & ~col.isin(non_null_allowed)
+    return col.isNull() | ~col.isin(allowed)
+
 def check_values_in(df: DataFrame, column: str, allowed: list) -> dict:
-    bad = (df.filter(~F.col(column).isin(allowed))
+    bad = (df.filter(_is_unexpected(column, allowed))
              .select(column).distinct().count())
     return {"check": f"values_in:{column}", "passed": bad == 0,
             "detail": f"unexpected distinct values={bad}"}
@@ -54,7 +75,8 @@ def run_checks(df: DataFrame, spec: dict) -> list:
         "min_rows": int — minimum row count
         "no_nulls": list[str] — columns that must have no nulls
         "no_duplicates": list[str] — key columns that must be unique
-        "values_in": dict[str, list] — column -> allowed values
+        "values_in": dict[str, list] — column -> allowed values;
+            NULL counts as unexpected unless None is in the list
 
     Returns a list of result dicts in the same shape as the single-check
     helpers, in spec order: min_rows, no_nulls, no_duplicates, then one
@@ -78,9 +100,14 @@ def run_checks(df: DataFrame, spec: dict) -> list:
     values_in = spec.get("values_in") or {}
     for i, col in enumerate(values_in):
         allowed = values_in[col]
+        # _is_unexpected counts NULL as unexpected; the coalesce gives
+        # that NULL a sentinel value, because countDistinct ignores
+        # NULLs and would otherwise not count it at all.
         agg_exprs.append(
             F.countDistinct(
-                F.when(~F.col(col).isin(allowed), F.col(col))
+                F.when(_is_unexpected(col, allowed),
+                       F.coalesce(F.col(col).cast("string"),
+                                  F.lit("<NULL>")))
             ).alias(f"__bad_{i}"))
 
     row = df.agg(*agg_exprs).collect()[0]
