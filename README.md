@@ -33,7 +33,11 @@ raw CSV extracts                ADLS Gen2 (prod) / local folders (demo)
   allowed status values) run before anything is written and fail the job
   on a breach. The four checks share one aggregation and one
   `collect()` (`run_checks`), so the gate scans the orders DataFrame
-  once instead of once per check.
+  once instead of once per check. A NULL status fails the allowed-values
+  check: `NOT (NULL IN (...))` is NULL, not true, so the check spells
+  out `isNull()` instead of trusting a negated `isin` — otherwise
+  NULL-status orders would pass Silver and silently vanish from Gold's
+  `status = 'COMPLETED'` revenue filter.
 - **Gold** (`src/gold_aggregate.py`) — reporting-shaped aggregates:
   revenue/orders per day and category, and a per-customer summary.
   Only `COMPLETED` orders count toward revenue.
