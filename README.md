@@ -37,7 +37,13 @@ raw CSV extracts                ADLS Gen2 (prod) / local folders (demo)
   check: `NOT (NULL IN (...))` is NULL, not true, so the check spells
   out `isNull()` instead of trusting a negated `isin` — otherwise
   NULL-status orders would pass Silver and silently vanish from Gold's
-  `status = 'COMPLETED'` revenue filter.
+  `status = 'COMPLETED'` revenue filter. The same silent-drop trap
+  applied to quantity: Silver used to `filter(quantity > 0)`, which
+  drops NULL/zero/negative-quantity orders without a trace
+  (`NULL > 0` is NULL, not true) — quantity is now a `positive` gate
+  check that fails the run instead, and `amount` is in the no-nulls
+  check because an unparseable amount casts to NULL and Gold's
+  `sum(amount)` would ignore the row and understate revenue.
 - **Gold** (`src/gold_aggregate.py`) — reporting-shaped aggregates:
   revenue/orders per day and category, and a per-customer summary.
   Only `COMPLETED` orders count toward revenue.
