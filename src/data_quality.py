@@ -77,10 +77,12 @@ def run_checks(df: DataFrame, spec: dict) -> list:
         "no_duplicates": list[str] — key columns that must be unique
         "values_in": dict[str, list] — column -> allowed values;
             NULL counts as unexpected unless None is in the list
+        "positive": list[str] — numeric columns that must be > 0;
+            NULL counts as a breach (a filter would drop it silently)
 
     Returns a list of result dicts in the same shape as the single-check
     helpers, in spec order: min_rows, no_nulls, no_duplicates, then one
-    values_in result per column. One aggregation computes the row count,
+    positive / values_in result per column. One aggregation computes the row count,
     one null count per no_nulls column, the distinct key count, and the
     distinct unexpected-value count per values_in column; a single
     ``collect()`` brings the numbers back and the verdicts are decided
@@ -97,6 +99,13 @@ def run_checks(df: DataFrame, spec: dict) -> list:
         # when every field is null, so null keys still count as a key.
         agg_exprs.append(
             F.countDistinct(F.struct(*dup_keys)).alias("__distinct_keys"))
+    positive_cols = spec.get("positive") or []
+    for i, col in enumerate(positive_cols):
+        # NOT (col > 0) is NULL when col is NULL, and sum() ignores
+        # NULLs, so spell the NULL case out like _is_unexpected does.
+        agg_exprs.append(
+            F.sum((F.col(col).isNull() | (F.col(col) <= 0))
+                  .cast("int")).alias(f"__positive_{i}"))
     values_in = spec.get("values_in") or {}
     for i, col in enumerate(values_in):
         allowed = values_in[col]
@@ -128,6 +137,11 @@ def run_checks(df: DataFrame, spec: dict) -> list:
                         "passed": row["__rows"] == row["__distinct_keys"],
                         "detail": f"rows={row['__rows']}, "
                                   f"distinct keys={row['__distinct_keys']}"})
+    for i, col in enumerate(positive_cols):
+        bad = row[f"__positive_{i}"] or 0
+        results.append({"check": f"positive:{col}",
+                        "passed": bad == 0,
+                        "detail": f"null or non-positive rows={bad}"})
     for i, col in enumerate(values_in):
         bad = row[f"__bad_{i}"]
         results.append({"check": f"values_in:{col}", "passed": bad == 0,

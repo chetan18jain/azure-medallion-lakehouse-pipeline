@@ -36,8 +36,11 @@ def clean_orders(spark, bronze: str):
                 spark.read.format("delta").load(f"{bronze}/orders"),
                 "order_id")
             .withColumn("event_date", F.to_date("event_date"))
-            .withColumn("amount", F.col("amount").cast("decimal(12,2)"))
-            .filter(F.col("quantity") > 0))
+            .withColumn("amount", F.col("amount").cast("decimal(12,2)")))
+    # No quantity filter here: filter(quantity > 0) silently drops
+    # NULL/zero/negative-quantity orders (NULL > 0 is NULL, not true),
+    # so a corrupt extract shrinks Silver with no signal. The gate in
+    # main() checks "positive": ["quantity"] instead and fails loudly.
 
 def clean_customers(spark, bronze: str):
     return (dedupe_latest(
@@ -64,8 +67,12 @@ def main():
     # instead of one Spark action per check (and one per null column).
     assert_all(run_checks(orders, {
         "min_rows": 1,
-        "no_nulls": ["order_id", "customer_id", "event_date"],
+        # amount joins no_nulls: an unparseable/overflowing amount
+        # casts to NULL, and Gold's sum(amount) would ignore that row
+        # and understate revenue with no error anywhere.
+        "no_nulls": ["order_id", "customer_id", "event_date", "amount"],
         "no_duplicates": ["order_id"],
+        "positive": ["quantity"],
         "values_in": {"status": VALID_STATUSES},
     }))
     customers = clean_customers(spark, args.bronze)
