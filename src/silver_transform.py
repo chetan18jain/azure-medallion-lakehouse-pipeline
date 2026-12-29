@@ -77,6 +77,25 @@ def main():
     }))
     customers = clean_customers(spark, args.bronze)
     products = clean_products(spark, args.bronze)
+    # Customers/products get gates too, not just orders. Ungated, a
+    # NULL customer_id survived dedupe (all NULL keys form one window
+    # partition, so one NULL-key row is kept) and landed in Silver;
+    # Gold's left join can never match NULL = NULL, so that customer
+    # silently showed up with NULL name/city in customer_summary.
+    # Same for a NULL product_id/category in daily_sales, and an
+    # unparseable list_price casts to NULL exactly like amount does.
+    # An empty extract also fails here instead of overwriting good
+    # Silver reference data with an empty table.
+    assert_all(run_checks(customers, {
+        "min_rows": 1,
+        "no_nulls": ["customer_id", "customer_name", "city"],
+        "no_duplicates": ["customer_id"],
+    }))
+    assert_all(run_checks(products, {
+        "min_rows": 1,
+        "no_nulls": ["product_id", "category", "list_price"],
+        "no_duplicates": ["product_id"],
+    }))
 
     (orders.write.format("delta").mode("overwrite")
      .partitionBy("event_date").save(f"{args.silver}/orders"))
