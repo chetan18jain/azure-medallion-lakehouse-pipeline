@@ -43,7 +43,14 @@ raw CSV extracts                ADLS Gen2 (prod) / local folders (demo)
   (`NULL > 0` is NULL, not true) — quantity is now a `positive` gate
   check that fails the run instead, and `amount` is in the no-nulls
   check because an unparseable amount casts to NULL and Gold's
-  `sum(amount)` would ignore the row and understate revenue.
+  `sum(amount)` would ignore the row and understate revenue. The
+  reference tables are gated too, not just orders: a NULL
+  `customer_id` survives dedupe (NULL keys form one window partition,
+  so one NULL-key row is kept) and Gold's left join can never match
+  `NULL = NULL`, so that customer would land in `customer_summary`
+  with NULL name/city and no error — customers and products now fail
+  the run on empty extracts, NULL keys/names/categories, or a NULL
+  `list_price` from an unparseable cast, all before any Silver write.
 - **Gold** (`src/gold_aggregate.py`) — reporting-shaped aggregates:
   revenue/orders per day and category, and a per-customer summary.
   Only `COMPLETED` orders count toward revenue.
