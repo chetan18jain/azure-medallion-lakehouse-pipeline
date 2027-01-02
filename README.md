@@ -53,7 +53,15 @@ raw CSV extracts                ADLS Gen2 (prod) / local folders (demo)
   `list_price` from an unparseable cast, all before any Silver write.
 - **Gold** (`src/gold_aggregate.py`) — reporting-shaped aggregates:
   revenue/orders per day and category, and a per-customer summary.
-  Only `COMPLETED` orders count toward revenue.
+  Only `COMPLETED` orders count toward revenue. Both joins are LEFT
+  joins, so a completed order pointing at a customer/product missing
+  from Silver (or a NULL `product_id`, which matches nothing) used
+  to land silently under a NULL category or NULL name/city while
+  totals still reconciled — Gold now fails before any write if a
+  `left_anti` check finds completed orders with no dimension match
+  (cancelled/refunded orphans do not block reporting, as they never
+  reach Gold), and all gates run before either table is overwritten
+  so a failed run cannot leave Gold half new, half yesterday.
 
 ## Run it locally
 

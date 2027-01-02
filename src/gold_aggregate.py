@@ -23,6 +23,25 @@ def daily_sales(orders, products):
                  F.sum("amount").alias("revenue"))
             .orderBy("event_date", "category"))
 
+def check_no_orphans(completed, dimension, key: str, label: str) -> dict:
+    """Completed orders must resolve to a dimension row.
+
+    Both Gold joins are LEFT joins, so an order whose customer_id /
+    product_id is missing from Silver reference data (or NULL --
+    NULL never equals NULL, so it matches nothing) does not fail:
+    its revenue lands under a NULL category in daily_sales, or in
+    customer_summary with NULL name/city, and totals still reconcile
+    while every per-category / per-customer report is wrong. Silver
+    gates the dimensions themselves (non-NULL unique keys), but
+    nothing checked that orders actually point at them. A left_anti
+    join keeps exactly the completed orders with no match -- NULL
+    keys included, since they match no dimension row.
+    """
+    orphans = (completed.join(dimension.select(key), key, "left_anti")
+               .count())
+    return {"check": f"no_orphans:{label}", "passed": orphans == 0,
+            "detail": f"completed orders with no {label} match={orphans}"}
+
 def customer_summary(orders, customers):
     completed = orders.filter(F.col("status") == "COMPLETED")
     return (completed.groupBy("customer_id")
@@ -38,23 +57,37 @@ def main():
     parser.add_argument("--gold", default="data/gold")
     args = parser.parse_args()
     spark = get_spark("gold-aggregate")
+    try:
+        orders = spark.read.format("delta").load(f"{args.silver}/orders")
+        customers = spark.read.format("delta").load(
+            f"{args.silver}/customers")
+        products = spark.read.format("delta").load(f"{args.silver}/products")
 
-    orders = spark.read.format("delta").load(f"{args.silver}/orders")
-    customers = spark.read.format("delta").load(f"{args.silver}/customers")
-    products = spark.read.format("delta").load(f"{args.silver}/products")
-
-    sales = daily_sales(orders, products)
-    assert_all([check_min_rows(sales, 1)])
-    # Coalesce before write: small daily partitions otherwise produce
-    # thousands of tiny files that slow every downstream scan.
-    (sales.coalesce(1).write.format("delta").mode("overwrite")
-     .partitionBy("event_date").save(f"{args.gold}/daily_sales"))
-
-    summary = customer_summary(orders, customers)
-    (summary.write.format("delta").mode("overwrite")
-     .save(f"{args.gold}/customer_summary"))
-    print("Gold tables written.")
-    spark.stop()
+        sales = daily_sales(orders, products)
+        summary = customer_summary(orders, customers)
+        # Every gate runs before any Gold write: previously
+        # daily_sales was already overwritten when customer_summary
+        # was even built, so a failure mid-job left Gold half new,
+        # half yesterday. Orphan checks cover completed orders only
+        # -- cancelled/refunded orders never reach Gold, so a stale
+        # reference on one of those must not block reporting.
+        completed = orders.filter(F.col("status") == "COMPLETED")
+        assert_all([
+            check_min_rows(sales, 1),
+            check_no_orphans(completed, customers, "customer_id",
+                             "customer"),
+            check_no_orphans(completed, products, "product_id",
+                             "product"),
+        ])
+        # Coalesce before write: small daily partitions otherwise
+        # produce thousands of tiny files that slow every scan.
+        (sales.coalesce(1).write.format("delta").mode("overwrite")
+         .partitionBy("event_date").save(f"{args.gold}/daily_sales"))
+        (summary.write.format("delta").mode("overwrite")
+         .save(f"{args.gold}/customer_summary"))
+        print("Gold tables written.")
+    finally:
+        spark.stop()
 
 if __name__ == "__main__":
     main()
